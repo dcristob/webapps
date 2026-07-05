@@ -5,13 +5,15 @@
   import AppDialog from "./lib/components/AppDialog.svelte";
   import SpaceDialog from "./lib/components/SpaceDialog.svelte";
   import SpaceSwitcherPalette from "./lib/components/SpaceSwitcherPalette.svelte";
-  import { loadSpaces } from "./lib/stores/spaces";
-  import { initTitleListener, activeAppId } from "./lib/stores/apps";
+  import { get } from "svelte/store";
+  import { loadSpaces, activeSpaceId } from "./lib/stores/spaces";
+  import { initTitleListener, activeAppId, openExistingApp } from "./lib/stores/apps";
   import { installShellShortcuts } from "./lib/shortcuts";
   import { restoreOrOpenApp } from "./lib/api";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { pendingRequest, setCapture } from "./lib/stores/permissions";
   import { evalInApp } from "./lib/api";
+  import * as api from "./lib/api";
 
   const params = new URLSearchParams(window.location.search);
   const mode = params.get("mode");
@@ -85,6 +87,7 @@
   let unlistenChanged: UnlistenFn | null = null;
   let unlistenCancelled: UnlistenFn | null = null;
   let unlistenActive: UnlistenFn | null = null;
+  let unlistenNotifActivated: UnlistenFn | null = null;
   let cleanupShortcuts: (() => void) | null = null;
 
   onMount(async () => {
@@ -141,6 +144,20 @@
       unlistenCancelled = await listen<string>("media-permission-cancelled", () => {
         pendingRequest.set(null);
       });
+
+      unlistenNotifActivated = await listen<{ space_id: string; app_id: string }>(
+        "notification-activated",
+        async (event) => {
+          const { space_id, app_id } = event.payload;
+          // Switch to the app's space first if we're not already in it, so the
+          // sidebar highlights the right app; then open/switch to the app.
+          if (get(activeSpaceId) !== space_id) {
+            await api.switchSpace(space_id);
+            activeSpaceId.set(space_id);
+          }
+          await openExistingApp(space_id, app_id);
+        },
+      );
     }
     // Topbar mode: handled by TopBar component itself
     // Dialog mode: no init needed
@@ -152,6 +169,7 @@
     unlistenChanged?.();
     unlistenCancelled?.();
     unlistenActive?.();
+    unlistenNotifActivated?.();
     cleanupShortcuts?.();
   });
 </script>
