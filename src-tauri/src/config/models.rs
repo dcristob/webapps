@@ -91,12 +91,22 @@ pub enum MediaKind {
     Microphone,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationSetting {
+    #[default]
+    Allowed,
+    Silenced,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppPermissions {
     #[serde(default)]
     pub camera: PermissionState,
     #[serde(default)]
     pub microphone: PermissionState,
+    #[serde(default)]
+    pub notifications: NotificationSetting,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,12 +149,41 @@ isolation_override = false
             permissions: AppPermissions {
                 camera: PermissionState::Allow,
                 microphone: PermissionState::Block,
+                notifications: NotificationSetting::Allowed,
             },
         };
         let s = toml::to_string(&app).expect("serialize");
         let back: AppConfig = toml::from_str(&s).expect("deserialize");
         assert_eq!(back.permissions.camera, PermissionState::Allow);
         assert_eq!(back.permissions.microphone, PermissionState::Block);
+    }
+
+    #[test]
+    fn app_config_defaults_notifications_to_allowed_when_missing() {
+        // A config written before the notifications field existed must default
+        // to Allowed (notifications on).
+        let toml = r#"
+id = "abc"
+name = "Test"
+url = "https://example.com"
+icon = "auto"
+isolation_override = false
+"#;
+        let app: AppConfig = toml::from_str(toml).expect("parse");
+        assert_eq!(app.permissions.notifications, NotificationSetting::Allowed);
+    }
+
+    #[test]
+    fn app_permissions_notifications_roundtrip() {
+        let perms = AppPermissions {
+            camera: PermissionState::Ask,
+            microphone: PermissionState::Ask,
+            notifications: NotificationSetting::Silenced,
+        };
+        let s = toml::to_string(&perms).expect("serialize");
+        assert!(s.contains(r#"notifications = "silenced""#));
+        let back: AppPermissions = toml::from_str(&s).expect("deserialize");
+        assert_eq!(back.notifications, NotificationSetting::Silenced);
     }
 
     #[test]
