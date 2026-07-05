@@ -392,6 +392,7 @@ pub fn run() {
             commands::dialog::open_space_switcher,
             commands::dialog::focus_active_app,
             commands::permissions::set_app_permission,
+            commands::permissions::set_app_notifications,
             commands::permissions::get_app_permissions,
             commands::permissions::respond_media_permission,
             commands::permissions::check_app_media_permissions,

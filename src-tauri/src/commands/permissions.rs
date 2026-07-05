@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Emitter, State, Webview};
 
-use crate::config::models::{AppPermissions, MediaKind, PermissionState};
+use crate::config::models::{AppPermissions, MediaKind, NotificationSetting, PermissionState};
 use crate::config::storage;
 use crate::state::AppState;
 
@@ -52,6 +52,40 @@ pub fn set_app_permission(
 
     let _ = app_handle.emit(
         "media-permission-changed",
+        serde_json::json!({
+            "app_id": app_id,
+            "permissions": perms,
+        }),
+    );
+
+    Ok(perms)
+}
+
+#[tauri::command]
+pub fn set_app_notifications(
+    app_handle: AppHandle,
+    space_id: String,
+    app_id: String,
+    setting: NotificationSetting,
+    state: State<'_, AppState>,
+) -> Result<AppPermissions, String> {
+    let mut spaces = state.spaces.lock().map_err(|e| e.to_string())?;
+    let space = spaces
+        .iter_mut()
+        .find(|s| s.space.id == space_id)
+        .ok_or_else(|| format!("Space '{}' not found", space_id))?;
+    let app = space
+        .apps
+        .iter_mut()
+        .find(|a| a.id == app_id)
+        .ok_or_else(|| format!("App '{}' not found", app_id))?;
+
+    app.permissions.notifications = setting;
+    let perms = app.permissions.clone();
+    storage::save_space(space).map_err(|e| e.to_string())?;
+
+    let _ = app_handle.emit(
+        "notification-setting-changed",
         serde_json::json!({
             "app_id": app_id,
             "permissions": perms,
@@ -186,6 +220,17 @@ mod tests {
         let app = space.apps.iter_mut().find(|a| a.id == "a1").unwrap();
         app.permissions.camera = PermissionState::Allow;
         assert_eq!(app.permissions.camera, PermissionState::Allow);
+        assert_eq!(app.permissions.microphone, PermissionState::Ask);
+    }
+
+    #[test]
+    fn setting_notifications_silenced_leaves_media_untouched() {
+        let mut space = sample_space();
+        let app = space.apps.iter_mut().find(|a| a.id == "a1").unwrap();
+        app.permissions.notifications = NotificationSetting::Silenced;
+        assert_eq!(app.permissions.notifications, NotificationSetting::Silenced);
+        // Media permissions must be unaffected.
+        assert_eq!(app.permissions.camera, PermissionState::Ask);
         assert_eq!(app.permissions.microphone, PermissionState::Ask);
     }
 }
