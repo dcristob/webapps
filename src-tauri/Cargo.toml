@@ -32,3 +32,4 @@ tokio = { version = "1", features = ["sync", "time", "macros"] }
 [target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
 webkit2gtk = "2.0"
+notify-rust = "4"

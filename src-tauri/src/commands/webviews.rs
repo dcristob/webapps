@@ -395,6 +395,86 @@ fn update_capture_state(app_handle: &AppHandle, app_id: &str, kind: &str, active
     );
 }
 
+/// Show a desktop notification for `app_id`, gated by the app's current
+/// NotificationSetting. Silenced apps are suppressed. Allowed apps get a
+/// notification whose click raises the main window and switches to the app.
+#[cfg(target_os = "linux")]
+fn show_desktop_notification(app_handle: &AppHandle, app_id: &str, title: &str, body: &str) {
+    use crate::config::models::NotificationSetting;
+
+    let state = app_handle.state::<AppState>();
+    let (setting, app_name, icon, space_id) = {
+        let spaces = match state.spaces.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let mut found = None;
+        for s in spaces.iter() {
+            if let Some(a) = s.apps.iter().find(|a| a.id == app_id) {
+                found = Some((
+                    a.permissions.notifications,
+                    a.name.clone(),
+                    a.icon.clone(),
+                    s.space.id.clone(),
+                ));
+                break;
+            }
+        }
+        match found {
+            Some(f) => f,
+            None => return, // app removed mid-flight: suppress
+        }
+    };
+
+    if setting == NotificationSetting::Silenced {
+        return;
+    }
+
+    let title = title.to_string();
+    let body = body.to_string();
+    let app_id = app_id.to_string();
+    let app_handle = app_handle.clone();
+
+    // notify-rust's show()/wait_for_action block on DBus; run off the GTK main thread.
+    std::thread::spawn(move || {
+        let mut builder = notify_rust::Notification::new();
+        builder
+            .summary(&title)
+            .body(&body)
+            .appname(&app_name)
+            .action("default", "Open");
+        // Use the app's favicon if it's a real local file.
+        if icon.starts_with('/') && std::path::Path::new(&icon).exists() {
+            builder.icon(&icon);
+        }
+
+        match builder.show() {
+            Ok(handle) => {
+                handle.wait_for_action(move |action| {
+                    if action == "default" {
+                        let ah = app_handle.clone();
+                        let _ = app_handle.run_on_main_thread(move || {
+                            if let Some(win) = ah.get_window("main") {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                            let _ = ah.emit(
+                                "notification-activated",
+                                serde_json::json!({
+                                    "space_id": space_id,
+                                    "app_id": app_id,
+                                }),
+                            );
+                        });
+                    }
+                });
+            }
+            Err(e) => eprintln!("failed to show notification for {app_id}: {e}"),
+        }
+    });
+}
+
 fn cleanup_media_state(app_handle: &AppHandle, app_id: &str, state: &AppState) {
     #[cfg(target_os = "linux")]
     {
@@ -727,6 +807,18 @@ pub fn ensure_app_open(
                 let app_id_inner = app_id_for_perm.clone();
                 wk_webview.connect_permission_request(move |_wv, request| {
                     use webkit2gtk::glib::Cast;
+                    use webkit2gtk::PermissionRequestExt;
+                    // Web Notifications: always grant permission so the page's
+                    // `new Notification(...)` runs. Silencing is enforced later,
+                    // at display time (see connect_show_notification).
+                    if request
+                        .clone()
+                        .downcast::<webkit2gtk::NotificationPermissionRequest>()
+                        .is_ok()
+                    {
+                        request.allow();
+                        return true;
+                    }
                     if let Ok(media_req) = request.clone().downcast::<webkit2gtk::UserMediaPermissionRequest>() {
                         handle_media_permission_request(
                             &app_handle_inner,
@@ -760,6 +852,20 @@ pub fn ensure_app_open(
                         webkit2gtk::MediaCaptureState::None
                     );
                     update_capture_state(&app_handle_cap2, &app_id_cap2, "microphone", active);
+                });
+
+                // Web notifications: intercept display so we can gate on the
+                // app's Allowed/Silenced setting and render via the desktop.
+                let app_handle_notif = app_handle_for_perm.clone();
+                let app_id_notif = app_id_for_perm.clone();
+                wk_webview.connect_show_notification(move |_wv, notification| {
+                    use webkit2gtk::NotificationExt;
+                    let title = notification.title().map(|s| s.to_string()).unwrap_or_default();
+                    let body = notification.body().map(|s| s.to_string()).unwrap_or_default();
+                    show_desktop_notification(&app_handle_notif, &app_id_notif, &title, &body);
+                    // Return true: we take ownership of display (whether we showed
+                    // it or intentionally suppressed it), so WebKit shows nothing.
+                    true
                 });
             });
         }
