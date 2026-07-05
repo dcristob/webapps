@@ -3,7 +3,7 @@
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { activeCaptures, setCapture } from "../stores/permissions";
   import { spaces, loadSpaces } from "../stores/spaces";
-  import { setAppPermission, webviewReload, evalInApp } from "../api";
+  import { setAppPermission, setAppNotifications, webviewReload, evalInApp } from "../api";
 
   let activeAppId = $state<string | null>(null);
   let unlistenCap: UnlistenFn | null = null;
@@ -45,6 +45,7 @@
 
   const cameraState = $derived(currentApp?.app.permissions?.camera ?? "ask");
   const micState = $derived(currentApp?.app.permissions?.microphone ?? "ask");
+  const notifState = $derived(currentApp?.app.permissions?.notifications ?? "allowed");
   const captures = $derived(
     $activeCaptures.get(activeAppId ?? "") ?? { camera: false, microphone: false },
   );
@@ -67,6 +68,14 @@
       const revokeJs = `document.dispatchEvent(new CustomEvent('__webapps_revoke_media', { detail: { kind: ${JSON.stringify(kind)} } }));`;
       try { await evalInApp(app.app.id, revokeJs); } catch (_) {}
     }
+  }
+
+  async function toggleNotifications() {
+    const app = currentApp;
+    if (!app) return;
+    const next = notifState === "silenced" ? "allowed" : "silenced";
+    await setAppNotifications(app.spaceId, app.app.id, next);
+    await loadSpaces();
   }
 </script>
 
@@ -113,6 +122,22 @@
         </svg>
       </button>
     {/if}
+    <button
+      class={notifState === "silenced" ? "icon slashed" : "icon allowed"}
+      title={notifState === "silenced"
+        ? "Notifications silenced. Click to allow."
+        : "Notifications allowed. Click to silence."}
+      onclick={toggleNotifications}
+      aria-label="Notification setting"
+    >
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+        <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        {#if notifState === "silenced"}
+          <line x1="3" y1="3" x2="23" y2="21" stroke="currentColor" stroke-width="2" />
+        {/if}
+      </svg>
+    </button>
   </div>
 {/if}
 

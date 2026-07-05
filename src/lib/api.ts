@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { SpaceConfig, AppConfig, AppPermissions, MediaKind, PermissionState } from "./types";
+import type { SpaceConfig, AppConfig, AppPermissions, MediaKind, PermissionState, NotificationSetting } from "./types";
 
 // Space commands
 export async function listSpaces(): Promise<SpaceConfig[]> {
@@ -153,6 +153,14 @@ export async function getAppPermissions(
   appId: string,
 ): Promise<AppPermissions> {
   return invoke("get_app_permissions", { spaceId, appId });
+}
+
+export async function setAppNotifications(
+  spaceId: string,
+  appId: string,
+  setting: NotificationSetting,
+): Promise<AppPermissions> {
+  return invoke("set_app_notifications", { spaceId, appId, setting });
 }
 
 export async function evalInApp(appId: string, script: string): Promise<void> {

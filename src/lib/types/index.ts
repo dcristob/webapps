@@ -8,10 +8,12 @@ export interface SpaceInfo {
 
 export type PermissionState = "ask" | "allow" | "block";
 export type MediaKind = "camera" | "microphone";
+export type NotificationSetting = "allowed" | "silenced";
 
 export interface AppPermissions {
   camera: PermissionState;
   microphone: PermissionState;
+  notifications: NotificationSetting;
 }
 
 export interface AppConfig {
