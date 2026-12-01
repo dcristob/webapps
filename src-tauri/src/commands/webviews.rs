@@ -21,7 +21,12 @@ const TOPBAR_HEIGHT: f64 = 48.0;
 // complete — causing the SharePoint/Azure-AD login to loop and fail with
 // "We couldn't sign you in." A Safari UA matches our actual engine, so the
 // served flow is WebKit-compatible.
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+//
+// Keep the `Version/` in step with current Safari: Google only supports recent
+// Safari majors, so a stale version (we shipped 17.6 for a while) makes Gmail
+// show "browser not supported". WebKitGTK 2.5x is roughly Safari 26's engine.
+// The OS token stays frozen at 10_15_7, exactly as real Safari reports it.
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15";
 
 const MEDIA_GUARD_JS: &str = r#"
 (function() {
@@ -65,6 +70,121 @@ const MEDIA_GUARD_JS: &str = r#"
       });
     });
   });
+})();
+"#;
+
+/// WebKitGTK bug workaround: on paste from another application, the event's
+/// `DataTransfer.types` comes back EMPTY even though `getData('text/plain')` /
+/// `getData('text/html')` return the content. Editors that enumerate `types`
+/// before reading (Outlook on the web) conclude there's nothing to paste — and
+/// since they've already called `preventDefault()`, nothing gets inserted. Gmail
+/// works because it calls `getData` directly.
+///
+/// `DataTransfer.items` is likewise empty — and that is what Outlook reads.
+///
+/// We patch the `types` and `items` getters: when WebKit reports none, probe the
+/// common formats and expose the ones that actually carry data.
+///
+/// The async Clipboard API has the same defect; `read()`/`readText()` fall back
+/// to a native read (see `commands::clipboard`).
+const CLIPBOARD_FIX_JS: &str = r#"
+(function() {
+  if (window.__webapps_clipboard_fix) return;
+  window.__webapps_clipboard_fix = true;
+  var PROBE = ['text/plain', 'text/html', 'text/uri-list'];
+  var DT = typeof DataTransfer !== 'undefined' ? DataTransfer.prototype : null;
+
+  var typesDesc = DT && Object.getOwnPropertyDescriptor(DT, 'types');
+  if (typesDesc && typesDesc.get && typesDesc.configurable) {
+    var realTypes = typesDesc.get;
+    Object.defineProperty(DT, 'types', {
+      configurable: true,
+      enumerable: typesDesc.enumerable,
+      get: function() {
+        var types = realTypes.call(this);
+        if (types && types.length) return types;
+        var found = [];
+        for (var i = 0; i < PROBE.length; i++) {
+          try { if (this.getData(PROBE[i])) found.push(PROBE[i]); } catch (e) {}
+        }
+        return found.length ? Object.freeze(found) : types;
+      }
+    });
+  }
+
+  // `items` is empty too, and Outlook reads ONLY `items` on paste. Rebuild the
+  // list from a fresh DataTransfer carrying the data getData() can see, so
+  // `item.getAsString()` works as expected.
+  var itemsDesc = DT && Object.getOwnPropertyDescriptor(DT, 'items');
+  if (itemsDesc && itemsDesc.get && itemsDesc.configurable) {
+    var realItems = itemsDesc.get;
+    Object.defineProperty(DT, 'items', {
+      configurable: true,
+      enumerable: itemsDesc.enumerable,
+      get: function() {
+        var items = realItems.call(this);
+        if (items && items.length) return items;
+        var copy = null;
+        for (var i = 0; i < PROBE.length; i++) {
+          var v = '';
+          try { v = this.getData(PROBE[i]); } catch (e) {}
+          if (v) {
+            if (!copy) copy = new DataTransfer();
+            copy.setData(PROBE[i], v);
+          }
+        }
+        return copy ? realItems.call(copy) : items;
+      }
+    });
+  }
+
+  // The async Clipboard API is broken the same way: read()/readText() yield
+  // empty items (or NotAllowedError) for content from other apps, so menu-driven
+  // pastes (Outlook's right-click "Paste") get nothing. Fall back to a native
+  // GTK read in Rust, which only answers shortly after a real user input.
+  var clip = navigator.clipboard;
+  var tauri = window.__TAURI_INTERNALS__;
+  if (!clip || !tauri) return;
+  function nativeRead() {
+    return tauri.invoke('read_system_clipboard');
+  }
+  if (clip.read && typeof ClipboardItem !== 'undefined') {
+    var realRead = clip.read.bind(clip);
+    clip.read = function() {
+      function fallback(original) {
+        return nativeRead().then(function(c) {
+          var parts = {};
+          if (c && c.html) parts['text/html'] = new Blob([c.html], { type: 'text/html' });
+          if (c && c.text) parts['text/plain'] = new Blob([c.text], { type: 'text/plain' });
+          if (Object.keys(parts).length) return [new ClipboardItem(parts)];
+          return original();
+        }, original);
+      }
+      return realRead.apply(null, arguments).then(function(items) {
+        var hasTypes = items && Array.prototype.some.call(items, function(it) {
+          return it.types && it.types.length;
+        });
+        return hasTypes ? items : fallback(function() { return items; });
+      }, function(err) {
+        return fallback(function() { throw err; });
+      });
+    };
+  }
+  if (clip.readText) {
+    var realReadText = clip.readText.bind(clip);
+    clip.readText = function() {
+      function fallback(original) {
+        return nativeRead().then(function(c) {
+          return (c && c.text) ? c.text : original();
+        }, original);
+      }
+      return realReadText.apply(null, arguments).then(function(text) {
+        return text ? text : fallback(function() { return text; });
+      }, function(err) {
+        return fallback(function() { throw err; });
+      });
+    };
+  }
 })();
 "#;
 
@@ -726,6 +846,7 @@ pub fn ensure_app_open(
                 let _ = webview.eval(MEDIA_GUARD_JS);
                 let _ = webview.eval(&window_open_override_js);
                 let _ = webview.eval(crate::commands::shortcuts::build_shortcut_listener_js());
+                let _ = webview.eval(CLIPBOARD_FIX_JS);
             }
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let _ = webview.eval(&link_interceptor_js);
@@ -762,6 +883,20 @@ pub fn ensure_app_open(
                     CookieManagerExt, SettingsExt, WebViewExt, WebsiteDataManagerExt,
                 };
                 let wk_webview = platform_webview.inner();
+                enable_clipboard_access(&wk_webview);
+                // Real user input gates the native clipboard fallback
+                // (commands::clipboard) — pages can't forge GTK events.
+                {
+                    use gtk::prelude::WidgetExt;
+                    wk_webview.connect_button_press_event(|_, _| {
+                        crate::commands::clipboard::note_user_input();
+                        gtk::glib::Propagation::Proceed
+                    });
+                    wk_webview.connect_key_press_event(|_, _| {
+                        crate::commands::clipboard::note_user_input();
+                        gtk::glib::Propagation::Proceed
+                    });
+                }
                 if let Some(data_manager) = wk_webview.website_data_manager() {
                     data_manager.set_itp_enabled(false);
                     if let Some(cookie_manager) = data_manager.cookie_manager() {
@@ -1226,6 +1361,18 @@ pub fn open_blank_popup(
     Ok(())
 }
 
+/// Let page JavaScript use the clipboard (`document.execCommand('copy'|'paste')`
+/// and `navigator.clipboard`), which WebKitGTK disables by default. Web apps
+/// with their own Copy/Paste menus (Outlook on the web) need it; see also
+/// `CLIPBOARD_FIX_JS` for the WebKitGTK paste-data defects worked around in JS.
+#[cfg(target_os = "linux")]
+fn enable_clipboard_access(wk: &webkit2gtk::WebView) {
+    use webkit2gtk::{SettingsExt, WebViewExt};
+    if let Some(settings) = wk.settings() {
+        settings.set_javascript_can_access_clipboard(true);
+    }
+}
+
 /// Finish setting up an in-app popup webview on Linux/WebKitGTK.
 ///
 /// wry injects `window.ipc` as a non-configurable, non-writable, non-enumerable
@@ -1249,6 +1396,7 @@ fn finalize_popup(window: &tauri::WebviewWindow, url: &str) {
         if let Some(ucm) = wk.user_content_manager() {
             ucm.remove_all_scripts();
         }
+        enable_clipboard_access(&wk);
         if let Some(dm) = wk.website_data_manager() {
             dm.set_itp_enabled(false);
             if let Some(cm) = dm.cookie_manager() {

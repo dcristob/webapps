@@ -378,6 +378,7 @@ pub fn run() {
             commands::webviews::toggle_sidebar,
             commands::webviews::restore_or_open_app,
             commands::shortcuts::handle_shortcut,
+            commands::clipboard::read_system_clipboard,
             commands::webviews::webview_go_back,
             commands::webviews::webview_reload,
             commands::webviews::get_slept_apps,
