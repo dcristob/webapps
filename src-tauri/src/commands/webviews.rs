@@ -21,7 +21,12 @@ const TOPBAR_HEIGHT: f64 = 48.0;
 // complete — causing the SharePoint/Azure-AD login to loop and fail with
 // "We couldn't sign you in." A Safari UA matches our actual engine, so the
 // served flow is WebKit-compatible.
-const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+//
+// Keep the `Version/` in step with current Safari: Google only supports recent
+// Safari majors, so a stale version (we shipped 17.6 for a while) makes Gmail
+// show "browser not supported". WebKitGTK 2.5x is roughly Safari 26's engine.
+// The OS token stays frozen at 10_15_7, exactly as real Safari reports it.
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15";
 
 const MEDIA_GUARD_JS: &str = r#"
 (function() {
